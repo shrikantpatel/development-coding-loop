@@ -19,8 +19,9 @@ b. Delegate to `qa`. Give it the issue. It adds edge-case tests.
 c. Run `python -m pytest -q` yourself.
    - If tests fail: the feedback is the full test output. Start the next round.
      Skip the reviewer this round.
-d. If tests pass, stage the changes (`git add -A`). Delegate to `reviewer` with
-   the issue and the instruction to review `git diff --cached`.
+d. If tests pass, stage the changes (`git add -A`) and run `git diff --cached`.
+   Delegate to `reviewer` with the issue and that full diff, copied verbatim. The
+   reviewer has no shell, so it cannot get the diff itself.
 e. If the reviewer's last line is `VERDICT: APPROVE`: commit with a message
    describing the fix, then stop.
    Otherwise the feedback is the reviewer's full output. Start the next round.
@@ -30,7 +31,8 @@ If the issue file has a section titled `## Human confirmation`, do not commit wh
 reviewer approves. Instead, stop and write the question in your final message: the
 changed files, the test result, and "Reply yes to commit." A person replies in your
 pane. A git hook blocks your commit until a person runs `dispatch.py confirm <id>`
-outside your session. Never run that command yourself, never create the confirmation
+outside your session. The approval covers exactly what is staged, so leave the changes
+staged and do not change anything after you ask. Never run that command yourself, never create the confirmation
 file, and never use `--no-verify`. If they say no, or ask for changes, start the next
 round with their reply as feedback.
 

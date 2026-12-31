@@ -4,7 +4,7 @@
     python dispatch.py status      show stories, run states, herdr agents
     python dispatch.py clean [<id> ...]  close finished panes, remove their worktrees
                                    (also runs before every run)
-    python dispatch.py confirm <id>  a person approves a story's diff; its commit may go through
+    python dispatch.py confirm <id>  a person approves a story's staged diff; only that may be committed
     python dispatch.py run <id> [<id> ...]
                                    start the lead agent for each story in its own pane
 
@@ -220,11 +220,19 @@ def needs_confirmation(story: dict) -> bool:
 
 
 def confirm_marker(repo: Path, story_id: str) -> Path:
+    """Holds the hash of the staged tree a person approved (see confirm_story)."""
     return repo / "runs" / f"{story_id}.confirmed"
 
 
+def worktree_path(repo: Path, story: dict) -> Path:
+    return repo.parent / f"{repo.name}-worktrees" / story["slug"]
+
+
 def install_confirm_gate(repo: Path, story: dict, worktree: Path) -> None:
-    """Make `git commit` in this worktree fail until `dispatch.py confirm <id>` has run.
+    """Make `git commit` in this worktree fail unless a person approved exactly what is staged.
+
+    `dispatch.py confirm <id>` stores the hash of the staged tree. The hook compares it with
+    the tree about to be committed, so a change made after the approval is blocked again.
 
     git runs the pre-commit hook found in core.hooksPath. Setting it per worktree leaves
     the main checkout and other stories alone.
@@ -234,8 +242,9 @@ def install_confirm_gate(repo: Path, story: dict, worktree: Path) -> None:
     hook = hooks / "pre-commit"
     hook.write_text(
         "#!/bin/sh\n"
-        f"if [ -f {shlex.quote(str(confirm_marker(repo, story['id'])))} ]; then exit 0; fi\n"
-        f"echo 'story {story['id']} waits for a person to confirm the diff. "
+        f"approved=$(cat {shlex.quote(str(confirm_marker(repo, story['id'])))} 2>/dev/null)\n"
+        'if [ -n "$approved" ] && [ "$approved" = "$(git write-tree)" ]; then exit 0; fi\n'
+        f"echo 'story {story['id']} waits for a person to confirm the staged diff. "
         f"They run: python dispatch.py confirm {story['id']}' >&2\n"
         "exit 1\n",
         encoding="utf-8",
@@ -255,13 +264,20 @@ def remove_confirm_gate(worktree: Path) -> None:
 
 
 def confirm_story(story_id: str, repo: Path = REPO) -> Path:
-    """Record that a person confirmed the diff, so the next commit in the story can go through."""
+    """Record that a person approved what is staged now, so that exact change can be committed."""
     story = find_story(story_id, repo / "stories")
     if not needs_confirmation(story):
         raise DispatchError(f"story {story['id']} has no '## Human confirmation' section")
+    worktree = worktree_path(repo, story)
+    if not worktree.is_dir():
+        raise DispatchError(f"story {story['id']} has no worktree at {worktree}; "
+                            "run this from the main checkout, after the story has started")
+    if not _exec(["git", "diff", "--cached", "--name-only"], cwd=worktree).strip():
+        raise DispatchError(f"story {story['id']} has nothing staged in {worktree} to confirm")
+    tree = _exec(["git", "write-tree"], cwd=worktree).strip()
     marker = confirm_marker(repo, story["id"])
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(now_iso() + "\n", encoding="utf-8")
+    marker.write_text(tree + "\n", encoding="utf-8")
     return marker
 
 
@@ -277,7 +293,7 @@ def run_story(story_id: str, repo: Path = REPO) -> dict:
 
     slug = story["slug"]
     branch = f"fix/{slug}"
-    worktree = repo.parent / f"{repo.name}-worktrees" / slug
+    worktree = worktree_path(repo, story)
     agent = f"story-{story['id']}"
     state: dict = {
         "id": story["id"], "status": "error", "pane": None, "agent": agent,
@@ -474,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
         "clean", help="close panes and remove worktrees of finished stories (runs automatically before run)")
     clean_parser.add_argument("ids", nargs="*", metavar="id", help="story ids; default all running")
     confirm_parser = sub.add_parser(
-        "confirm", help="a person approves the diff: lets the story's pending commit through")
+        "confirm", help="a person approves the staged diff: only that exact change may be committed")
     confirm_parser.add_argument("id", help="story id, e.g. 003")
     args = parser.parse_args(argv)
     try:
@@ -484,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
             return clean_stories(args.ids or None)
         elif args.command == "confirm":
             marker = confirm_story(args.id)
-            print(f"story {args.id} confirmed; its next commit is allowed ({marker})")
+            print(f"story {args.id} confirmed; only what is staged now may be committed ({marker})")
         else:
             clean_stories()  # finished stories give their pane and worktree back first
             return run_many(args.ids)

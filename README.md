@@ -16,7 +16,7 @@ Issue (ISSUE.md)
         ├─► qa          adds edge-case tests (tests/test_qa.py)
         ├─► lead runs pytest  ── fail ──► next round (feedback = pytest output, reviewer skipped)
         │        └── pass
-        ├─► reviewer    reviews git diff --cached
+        ├─► reviewer    reviews the staged diff, passed in by the lead
         │        ├── VERDICT: CHANGES_REQUESTED ──► next round (feedback = review)
         │        └── VERDICT: APPROVE ──► lead commits on the branch, stops
         └─► after 3 rounds without approval: stop and hand over to a human
@@ -29,7 +29,7 @@ Issue (ISSUE.md)
 | Lead | `.claude/agents/lead.md` | Runs the loop: creates the branch, delegates, runs pytest, commits on approval. Never writes the fix. |
 | Coder | `.claude/agents/coder.md` | Makes the smallest root-cause fix. Runs tests. Never edits tests, never commits. |
 | QA | `.claude/agents/qa.md` | Adds 3 to 5 edge-case tests in `tests/test_qa.py`. Does not change source code. |
-| Reviewer | `.claude/agents/reviewer.md` | Read-only. Checks for special-casing, weakened tests, bugs, minimal changes. Last line is the verdict. |
+| Reviewer | `.claude/agents/reviewer.md` | Read-only: its only tools are Read, Grep and Glob. Checks for special-casing, weakened tests, bugs, minimal changes. Last line is the verdict. |
 
 Subagents never talk to each other. Every message goes through the lead. Each
 subagent starts with a fresh context and sees only what the lead passes in. The
@@ -39,12 +39,13 @@ reviewer sees the issue and the staged diff, not the coder's reasoning.
 
 - **Round cap:** 3 rounds, then a person takes over.
 - **Objective gate:** pytest decides whether a round moves on to review.
-- **Independent review:** the reviewer is a fresh session that cannot edit files.
+- **Independent review:** the reviewer is a fresh session whose tools cannot edit files.
 - **Branch only:** work goes on `fix/<short-slug>`. The lead never touches `main`, pushes, or merges.
 - **Commit only on approval:** unapproved work stays uncommitted for a person to inspect.
 
-The round cap and rules are instructions to a model, not code it cannot break. Always
-read the commit before opening a PR.
+Only the reviewer's tool list and the [confirmation gate](#confirmation-gate) are
+enforced. The round cap and the other rules are instructions to a model, not code it
+cannot break. Always read the commit before opening a PR.
 
 ## How often it runs and what it costs
 
@@ -72,8 +73,10 @@ read the commit before opening a PR.
 ## Setup
 
 ```sh
-cd /Users/spatel/project/AI/EnggLoop
-source .venv/bin/activate        # project venv, Python 3.13, pytest installed
+git clone https://github.com/shrikantpatel/development-coding-loop.git
+cd development-coding-loop
+uv sync                          # creates .venv with Python 3.13 and pytest
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 python -m pytest -q              # all tests should pass
 ```
 
@@ -106,7 +109,7 @@ python dispatch.py clean           # close panes and remove worktrees of finishe
 
 Each `run` does this for one story:
 
-1. Creates a git worktree `../EnggLoop-worktrees/<slug>` on branch `fix/<slug>`, from `main`.
+1. Creates a git worktree `../development-coding-loop-worktrees/<slug>` on branch `fix/<slug>`, from `main`.
 2. Splits the pane it was started from (`herdr pane split`) and starts a Claude agent named
    `story-<id>` in the new pane (`herdr agent start`).
 3. Sends that agent the lead prompt (`herdr agent prompt`) pointing at the story file.
@@ -120,10 +123,19 @@ until you close it.
 ### Confirmation gate
 
 A story with a `## Human confirmation` section gets a git pre-commit hook in its worktree.
-The hook refuses `git commit` until a person runs `dispatch.py confirm <id>`, so the agent
-cannot commit before approval. The gate is set per worktree and does not affect `main` or
-other stories. Git enforces it, but `git commit --no-verify` would skip it, so the lead is
-told never to use that flag. A confirmation applies to one run: starting a story again clears it.
+The hook refuses `git commit` until a person approves the change. Review it with
+`git diff --cached` in the story's worktree, then run `python dispatch.py confirm <id>` from
+the main checkout.
+
+The approval covers exactly what is staged at that moment: `confirm` stores the hash from
+`git write-tree`, and the hook compares it with what is about to be committed. If anything
+staged changes afterwards, the commit is blocked until a person confirms again. Starting a
+story again also clears its confirmation. The gate is set per worktree and does not affect
+`main` or other stories.
+
+It is a local check, so it stops mistakes, not a determined agent. `git commit --no-verify`
+skips it, and an agent that can run `dispatch.py confirm` could approve itself. The lead is
+told never to do either. For a rule that must hold, protect the branch on the server.
 
 ### Rules
 
@@ -179,9 +191,7 @@ an answer to the agent: type the answer in the pane, or edit the story file firs
 
 - Story 001 (`word_count` whitespace) is done on `main`. QA's tests are in `tests/test_qa.py`.
 - Stories 002 (`truncate` under 3 characters) and 003 (`is_palindrome` digits) were run
-  through the harness. Their agent branches `fix/truncate-small-max-len` and
-  `fix/palindrome-letters-only` are on origin. Neither has been reviewed or merged.
-  The 002 branch also adds pytest as a dev dependency, which the issue did not ask for.
-  003's commit was pushed before the confirmation gate existed, so it was not held for approval.
-- The harness changes are on `feat/run-stories-together`: multi-story `run`, `confirm`,
-  and the confirmation gate.
+  through the harness, and their fixes are on `main`. The 002 run also added pytest as a dev
+  dependency, which the issue did not ask for. 003's commit was pushed before the
+  confirmation gate existed, so it was not held for approval.
+- The harness is on `main` too: multi-story `run`, `confirm`, `clean`, and the confirmation gate.

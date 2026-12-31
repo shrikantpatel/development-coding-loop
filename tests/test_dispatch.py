@@ -700,22 +700,8 @@ def test_needs_confirmation_only_when_section_present(tmp_path):
     assert not dispatch.needs_confirmation(dispatch.find_story("005", stories))
 
 
-def test_confirm_story_writes_marker_and_refuses_ungated_story(tmp_path):
-    repo = make_repo(tmp_path)
-    (repo / "stories").mkdir()
-    (repo / "stories" / "004-gated.md").write_text(
-        "---\nid: 004\nstatus: todo\n---\n\n## Human confirmation\n", encoding="utf-8")
-    write_story(repo / "stories", "006-plain.md", "todo")
-
-    marker = dispatch.confirm_story("004", repo=repo)
-
-    assert marker == repo / "runs" / "004.confirmed"
-    assert marker.exists()
-    with pytest.raises(dispatch.DispatchError, match="no '## Human confirmation' section"):
-        dispatch.confirm_story("006", repo=repo)
-
-
-def test_confirm_gate_blocks_commit_until_a_person_confirms(tmp_path):
+def _gated_repo(tmp_path):
+    """A real repo with gated story 007 in its worktree, and the gate installed."""
     repo = make_repo(tmp_path)
     _git(repo.parent, "init", "-q", "-b", "main", str(repo))
     (repo / "f.txt").write_text("a\n", encoding="utf-8")
@@ -724,13 +710,63 @@ def test_confirm_gate_blocks_commit_until_a_person_confirms(tmp_path):
     (repo / "stories").mkdir()
     (repo / "stories" / "007-gated.md").write_text(
         "---\nid: 007\nstatus: todo\n---\n\n## Human confirmation\n", encoding="utf-8")
-    worktree = tmp_path / "wt"
-    _git(repo, "worktree", "add", "-q", str(worktree), "-b", "fix/gated", "main")
     story = dispatch.find_story("007", repo / "stories")
+    worktree = dispatch.worktree_path(repo, story)
+    _git(repo, "worktree", "add", "-q", str(worktree), "-b", "fix/gated", "main")
     dispatch.install_confirm_gate(repo, story, worktree)
+    return repo, worktree
 
-    (worktree / "f.txt").write_text("b\n", encoding="utf-8")
+
+def _stage(worktree, text):
+    (worktree / "f.txt").write_text(text, encoding="utf-8")
     _git(worktree, "add", "f.txt")
+
+
+def test_confirm_story_writes_marker_and_refuses_ungated_story(tmp_path):
+    repo, worktree = _gated_repo(tmp_path)
+    write_story(repo / "stories", "006-plain.md", "todo")
+    _stage(worktree, "b\n")
+
+    marker = dispatch.confirm_story("007", repo=repo)
+
+    assert marker == repo / "runs" / "007.confirmed"
+    assert marker.read_text(encoding="utf-8") == _git(worktree, "write-tree").stdout
+    with pytest.raises(dispatch.DispatchError, match="no '## Human confirmation' section"):
+        dispatch.confirm_story("006", repo=repo)
+
+
+def test_confirm_story_refuses_without_worktree_or_staged_changes(tmp_path):
+    repo, worktree = _gated_repo(tmp_path)
+    with pytest.raises(dispatch.DispatchError, match="nothing staged"):
+        dispatch.confirm_story("007", repo=repo)
+
+    _git(repo, "worktree", "remove", str(worktree))
+    with pytest.raises(dispatch.DispatchError, match="has no worktree"):
+        dispatch.confirm_story("007", repo=repo)
+    assert not dispatch.confirm_marker(repo, "007").exists()
+
+
+def test_confirm_gate_blocks_changes_made_after_confirmation(tmp_path):
+    repo, worktree = _gated_repo(tmp_path)
+    _stage(worktree, "approved\n")
+    dispatch.confirm_story("007", repo=repo)
+
+    _stage(worktree, "changed after approval\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(worktree, "commit", "-q", "-m", "unseen change")
+
+    _stage(worktree, "approved\n")
+    _git(worktree, "commit", "-q", "-m", "approved change")
+
+    # The approval is used up: the next change needs its own.
+    _stage(worktree, "next\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(worktree, "commit", "-q", "-m", "next change")
+
+
+def test_confirm_gate_blocks_commit_until_a_person_confirms(tmp_path):
+    repo, worktree = _gated_repo(tmp_path)
+    _stage(worktree, "b\n")
     with pytest.raises(subprocess.CalledProcessError):
         _git(worktree, "commit", "-q", "-m", "agent fix")
 
